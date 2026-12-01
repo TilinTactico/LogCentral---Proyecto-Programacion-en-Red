@@ -1,0 +1,7 @@
+# secretos y datos generados: no se versionan
+llave.pem
+certificado.pem
+datos/
+estado_*.json
+*.log
+__pycache__/
