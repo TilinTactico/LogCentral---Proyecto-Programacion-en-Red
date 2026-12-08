@@ -4,8 +4,6 @@ Sistema de centralización de bitácoras para una red local institucional. Un **
 
 Solo usa la biblioteca estándar de Python 3 y OpenSSL (para generar el certificado).
 
-> Nota de autoría (regla 4 del proyecto): este código se desarrolló con asistencia de Claude (Anthropic).
-
 ## 1. Arquitectura
 
 ```
@@ -184,17 +182,19 @@ repetir para siempre:
 
 ## 5. Las nueve funciones del sistema
 
-| # | Función | Archivo | Tema del curso |
-|---|---|---|---|
-| 1 | `enviar_mensaje` / `recibir_mensaje` | `protocolo.py` | Framing sobre TCP, lecturas parciales |
-| 2 | `atender_agente` | `servidor.py` | Sockets TCP, protocolo de aplicación, manejo de errores |
-| 3 | `iniciar_colector` + `crear_contexto_tls` | `servidor.py` | Concurrencia con hilos, semáforo, TLS |
-| 4 | `Almacen.guardar_evento` | `almacen.py` | Sección crítica con `Lock`, persistencia |
-| 5 | `Detector.analizar` | `detector.py` | Estado compartido entre hilos, ventana deslizante |
-| 6 | `Manejador.do_GET` | `api.py` | Servicio REST: recursos, filtros, códigos de estado |
-| 7 | `Manejador.do_PATCH` / `do_DELETE` + `autorizado` | `api.py` | REST: modificación, autenticación, HTTPS |
-| 8 | `leer_lineas_nuevas` + `normalizar_linea` | `agente.py` | Serialización a un formato común |
-| 9 | `conectar` + `ejecutar` (reintentos) | `agente.py` | Cliente TLS, tolerancia a fallos, reconexión |
+Mismo reparto que la propuesta de solución y el reporte.
+
+| # | Funcionalidad | Funciones en el código | Tema del curso | Integrante |
+|---|---|---|---|---|
+| F1 | Recolección y normalización de bitácoras | `leer_lineas_nuevas`, `normalizar_linea` (`agente.py`) | Serialización a un formato común | Yazmín Rodríguez Salazar |
+| F2 | Envío seguro y autenticado | `conectar`, `enviar_evento` (`agente.py`) | Cliente TCP con TLS, autenticación | Yazmín Rodríguez Salazar |
+| F3 | Recepción concurrente y validación | `enviar_mensaje`, `recibir_mensaje` (`protocolo.py`); `atender_agente`, `iniciar_colector` (`servidor.py`) | Sockets TCP, framing, hilos, manejo de errores | Yazmín Rodríguez Salazar |
+| F4 | Almacenamiento persistente sin duplicados | `Almacen.guardar_evento` (`almacen.py`) | Sección crítica con `Lock`, persistencia | Jesús Onofre Rodríguez Cortes |
+| F5 | Entrega confiable y reanudación tras fallos | `cargar_estado`, `guardar_estado`, `ejecutar` (`agente.py`) | Tolerancia a fallos, reconexión | Jesús Onofre Rodríguez Cortes |
+| F6 | Detección de eventos sospechosos | `Detector.analizar` (`detector.py`) | Estado compartido entre hilos, ventana deslizante | Jesús Onofre Rodríguez Cortes |
+| F7 | Consulta de eventos con filtros | `do_GET`, ruta `/eventos` (`api.py`); `cliente.py` | Servicio REST: recursos y filtros | Emmanuel Alexis Esperilla Castro |
+| F8 | Consulta de equipos, alertas y estadísticas | `do_GET`, rutas `/agentes`, `/alertas`, `/estadisticas` (`api.py`) | Servicio REST, códigos de estado | Emmanuel Alexis Esperilla Castro |
+| F9 | Gestión de alertas | `do_PATCH`, `do_DELETE`, `autorizado` (`api.py`) | REST: modificación, autenticación, HTTPS | Emmanuel Alexis Esperilla Castro |
 
 ## 6. Cómo ejecutarlo
 

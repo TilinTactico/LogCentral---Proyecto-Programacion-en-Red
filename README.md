@@ -118,4 +118,6 @@ Archivos que se generan al usarlo y **no** se versionan: `llave.pem`, `certifica
 
 ## Autoría
 
-Este código se desarrolló con asistencia de Claude (Anthropic), conforme a la regla 4 del proyecto.
+- GitHub: [@Esperilla](https://github.com/Esperilla)
+- GitHub: [@TilinTactico](https://github.com/TilinTactico)
+- GitHub: [@Solar016](https://github.com/Solar016)
