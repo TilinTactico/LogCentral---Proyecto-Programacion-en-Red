@@ -5,9 +5,14 @@
 # (como "tail -f"), convierte cada linea nueva en un evento estructurado y lo
 # envia al servidor central por TCP + TLS.
 #
-# Cada evento lleva un numero de secuencia y se espera su ACK antes de enviar
-# el siguiente. Esta version no guarda su avance: si la conexion se cae, el
-# agente se detiene, y al volver a arrancar relee la bitacora desde el inicio.
+# Tolerancia a fallos (entrega "al menos una vez"):
+#   - Cada evento lleva un numero de secuencia y se espera su ACK.
+#   - La posicion leida del archivo y el ultimo seq confirmado se guardan en
+#     disco DESPUES de cada ACK. Si la conexion o el agente se caen, al volver
+#     se reanuda desde ahi: no se pierde nada.
+#   - Si se perdio el ACK pero el servidor si guardo el evento, el reenvio
+#     lleva el mismo seq y el servidor lo descarta como duplicado.
+#   - Reconexion con espera exponencial: 1, 2, 4 ... hasta 30 s.
 #
 # Ejecutar:
 #   python agente.py --nombre lab1-pc03 --archivo C:\ruta\bitacora.log
@@ -15,6 +20,7 @@
 # El agente necesita una copia de certificado.pem del servidor (NO la llave).
 # =============================================================================
 import argparse
+import json
 import os
 import re
 import socket
@@ -26,6 +32,7 @@ from protocolo import ErrorProtocolo, enviar_mensaje, recibir_mensaje
 TIEMPO_RESPUESTA = 10   # s maximo esperando un OK o un ACK
 INTERVALO_LATIDO = 20   # s sin eventos antes de enviar un LATIDO
 INTERVALO_LECTURA = 1   # s entre revisiones del archivo
+ESPERA_MAXIMA = 30      # tope de la espera exponencial
 
 # Formato syslog clasico:  "Nov 12 18:39:05 pc03 sshd[812]: Failed password ..."
 RE_SYSLOG = re.compile(r"^\w{3}\s+\d+\s[\d:]{8}\s\S+\s([\w\-./]+?)(?:\[\d+\])?:\s(.*)$")
@@ -68,6 +75,24 @@ def normalizar_linea(linea):
         "servicio": servicio,
         "mensaje": mensaje[:2000],
     }
+
+
+# ------------------------------------------------------------------- estado
+def cargar_estado(ruta):
+    """Lee la posicion del archivo y el ultimo seq confirmado."""
+    try:
+        with open(ruta, encoding="utf-8") as f:
+            estado = json.load(f)
+        return {"posicion": int(estado["posicion"]), "seq": int(estado["seq"])}
+    except (FileNotFoundError, json.JSONDecodeError, KeyError, ValueError):
+        return {"posicion": 0, "seq": 0}
+
+
+def guardar_estado(ruta, estado):
+    temporal = ruta + ".tmp"
+    with open(temporal, "w", encoding="utf-8") as f:
+        json.dump(estado, f)
+    os.replace(temporal, ruta)  # reemplazo atomico: nunca queda a medias
 
 
 def leer_lineas_nuevas(ruta_bitacora, posicion):
@@ -138,16 +163,18 @@ def enviar_evento(sock, seq, evento):
     raise ErrorProtocolo(f"respuesta inesperada al EVENTO: {respuesta}")
 
 
-def sesion(args, estado):
+def sesion(args, estado, ruta_estado, marca):
     """Una sesion completa contra el servidor: conecta y envia eventos hasta
     que algo falle (la excepcion sube a ejecutar()) o, con --una-vez, hasta
     vaciar lo pendiente."""
     sock, seq_servidor = conectar(args.servidor, args.puerto, args.certificado,
                                   args.nombre, args.token)
+    marca["conecto"] = True
     log(f"conectado a {args.servidor}:{args.puerto} como '{args.nombre}'")
-    # se continua la numeracion que conoce el servidor; si se empezara en 1,
-    # el servidor descartaria los eventos nuevos como duplicados
-    estado["seq"] = seq_servidor
+    if seq_servidor > estado["seq"]:
+        # se perdio el archivo de estado local: se continua la numeracion del
+        # servidor para que no descarte los eventos nuevos como duplicados
+        estado["seq"] = seq_servidor
     ultimo_envio = time.monotonic()
     try:
         while True:
@@ -160,7 +187,9 @@ def sesion(args, estado):
                     enviar_evento(sock, seq, normalizar_linea(texto))
                     estado["seq"] = seq
                     ultimo_envio = time.monotonic()
+                # solo tras el ACK (o el rechazo definitivo) se avanza y se guarda
                 estado["posicion"] = posicion
+                guardar_estado(ruta_estado, estado)
             if args.una_vez and not lineas:
                 enviar_mensaje(sock, {"tipo": "ADIOS"})
                 return
@@ -176,23 +205,31 @@ def sesion(args, estado):
 
 
 def ejecutar(args):
-    """Ciclo de vida del agente: una sola sesion. Si la conexion falla, el
-    agente informa el motivo y termina."""
-    estado = {"posicion": 0, "seq": 0}
-    log(f"vigilando {args.archivo}")
-    try:
-        sesion(args, estado)
-        return 0                          # solo se llega aqui con --una-vez
-    except AutenticacionRechazada as e:
-        log(f"el servidor rechazo el token ({e}); se detiene el agente")
-        return 2
-    except ssl.SSLCertVerificationError as e:
-        log(f"certificado del servidor no valido ({e.verify_message}); se detiene el agente")
-        return 3
-    except (OSError, ErrorProtocolo) as e:
-        # OSError cubre: conexion rechazada, tiempo agotado, corte, fallo TLS
-        log(f"sin conexion ({e}); se detiene el agente")
-        return 1
+    """Ciclo de vida del agente: mantiene una sesion y, si se cae, reconecta
+    con espera exponencial. El avance vive en 'estado' y en su archivo."""
+    ruta_estado = args.estado or os.path.join(
+        os.path.dirname(os.path.abspath(__file__)), f"estado_{args.nombre}.json")
+    estado = cargar_estado(ruta_estado)
+    log(f"vigilando {args.archivo} (posicion {estado['posicion']}, seq {estado['seq']})")
+    espera = 1
+    while True:
+        marca = {"conecto": False}
+        try:
+            sesion(args, estado, ruta_estado, marca)
+            return 0                      # solo se llega aqui con --una-vez
+        except AutenticacionRechazada as e:
+            log(f"el servidor rechazo el token ({e}); se detiene el agente")
+            return 2
+        except ssl.SSLCertVerificationError as e:
+            log(f"certificado del servidor no valido ({e.verify_message}); se detiene el agente")
+            return 3
+        except (OSError, ErrorProtocolo) as e:
+            # OSError cubre: conexion rechazada, tiempo agotado, corte, fallo TLS
+            if marca["conecto"]:
+                espera = 1                # la conexion si funciono: empezar de nuevo
+            log(f"sin conexion ({e}); reintento en {espera} s")
+            time.sleep(espera)
+            espera = min(espera * 2, ESPERA_MAXIMA)
 
 
 def main():
@@ -206,6 +243,7 @@ def main():
     p.add_argument("--certificado", default=os.path.join(aqui, "certificado.pem"))
     p.add_argument("--token",
                    default=os.environ.get("LOGCENTRAL_TOKEN_AGENTES", "token-agentes-demo"))
+    p.add_argument("--estado", help="archivo donde se guarda el avance (opcional)")
     p.add_argument("--una-vez", action="store_true",
                    help="enviar lo pendiente y terminar (para pruebas)")
     args = p.parse_args()
